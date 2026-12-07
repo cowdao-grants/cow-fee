@@ -88,7 +88,6 @@ export interface IConfig {
   options: object;
   maxOrders: number;
   module: string;
-  gpv2Settlement: string;
   vaultRelayer: string;
   rpcUrl: string;
   maxFeePerGas?: BigNumber;

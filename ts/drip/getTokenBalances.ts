@@ -1,6 +1,6 @@
 import axios from "axios";
 import { ethers } from "ethers";
-import { erc20Abi, settlementAbi } from "../abi";
+import { erc20Abi } from "../abi";
 import { getMulticall3 } from "../utils/misc";
 import { IConfig } from "../config";
 
@@ -109,42 +109,47 @@ const chunkRange = (
   return chunks;
 };
 
+const TRANSFER_TOPIC = ethers.utils.id("Transfer(address,address,uint256)");
+
+// Returns the unique ERC-20 token addresses from `Transfer` logs. ERC-721
+// transfers share the event signature but index the token id as a fourth
+// topic, so they are skipped.
+export const tokensFromTransferLogs = (logs: ethers.providers.Log[]): string[] =>
+  Array.from(
+    new Set(
+      logs
+        .filter((log) => log.topics.length === 3)
+        .map((log) => ethers.utils.getAddress(log.address))
+    ).values()
+  );
+
 const getTokenInfosFromChain = async (
+  address: string,
   config: IConfig
 ): Promise<ITokenInfo[]> => {
   // Fetch logs for at most this many blocks at once to avoid exceeding
   // the node response size limits
   const LOG_FILTER_RANGE = 1000;
   const provider = new ethers.providers.JsonRpcProvider(config.rpcUrl);
-  const settlement = new ethers.Contract(
-    config.gpv2Settlement,
-    settlementAbi,
-    provider
-  );
-  const tradeFilter = settlement.filters.Trade();
   const currentBlock = await provider.getBlockNumber();
 
+  // Any token transferred into `address` during the lookback range
+  const transfersTo = [
+    TRANSFER_TOPIC,
+    null,
+    ethers.utils.hexZeroPad(address, 32),
+  ];
   const chunks = chunkRange(
     currentBlock - config.lookbackRange,
     currentBlock,
     LOG_FILTER_RANGE
   );
   const logRanges = await Promise.all(
-    chunks.map(async ([start, end]) => {
-      return await settlement.queryFilter(tradeFilter, start, end);
-    })
+    chunks.map(([fromBlock, toBlock]) =>
+      provider.getLogs({ topics: transfersTo, fromBlock, toBlock })
+    )
   );
-  const logs = logRanges.flat();
-
-  const allTokens = Array.from(
-    new Set(
-      logs.map((log) => [log.args!.sellToken, log.args!.buyToken]).flat()
-    ).values()
-  ).filter(
-    (x) =>
-      x.toLowerCase() !==
-      "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE".toLowerCase()
-  );
+  const allTokens = tokensFromTransferLogs(logRanges.flat());
 
   const allDecimals = await getDecimals(provider, allTokens);
   const allTokenInfo: ITokenInfo[] = allTokens.map((token, idx) => {
@@ -176,7 +181,7 @@ export const getTokenBalances = async (
       }
     }
     case "chain": {
-      return getTokenInfosFromChain(config);
+      return getTokenInfosFromChain(address, config);
     }
   }
 };

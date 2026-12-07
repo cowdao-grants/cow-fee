@@ -62,7 +62,7 @@ export async function readConfig(): Promise<
     .addOption(
       new Option(
         "--lookback-range <n>",
-        "Last <n> number of blocks to check the `Trade` events for"
+        "Last <n> number of blocks to check for ERC-20 `Transfer` events into the target Safe"
       )
         .default(1000)
         .argParser((x) => +x)
@@ -101,7 +101,6 @@ export async function readConfig(): Promise<
     receiver,
     wrappedNativeToken,
     vaultRelayer,
-    gpv2Settlement,
     keeper,
     appData,
     targetSafe,
@@ -110,7 +109,6 @@ export async function readConfig(): Promise<
     moduleContract.receiver(),
     moduleContract.wrappedNativeToken(),
     moduleContract.vaultRelayer(),
-    moduleContract.settlement(),
     moduleContract.keeper(),
     moduleContract.appData(),
     moduleContract.targetSafe(),
@@ -131,7 +129,6 @@ export async function readConfig(): Promise<
       options,
       maxOrders,
       module,
-      gpv2Settlement,
       vaultRelayer,
       rpcUrl,
       maxFeePerGas,

@@ -7,11 +7,13 @@ import {IERC20} from "./interfaces/IERC20.sol";
 import {IWrappedNativeToken} from "./interfaces/IWrappedNativeToken.sol";
 import {GPv2Order} from "./libraries/GPv2Order.sol";
 
+/// @notice Safe module that lets a keeper sell the tokens held by `targetSafe` for the wrapped native token
+///         through CoW Protocol. Orders are owned by the Safe itself and authorised with pre-signatures, so
+///         the Safe does not need to be a solver and no call goes through `GPv2Settlement.settle`.
 contract COWFeeModule {
     error OnlyKeeper();
     error BuyAmountTooSmall();
 
-    // not public to save deployment costs
     ISafe public immutable targetSafe;
     address public immutable wrappedNativeToken;
     address public immutable keeper;
@@ -60,58 +62,33 @@ contract COWFeeModule {
         minOut = _minOut;
     }
 
-    /// @notice Approve given tokens of settlement contract to vault relayer
+    /// @notice Approve the vault relayer to spend the given tokens of the target Safe
     function approve(address[] calldata _tokens) external onlyKeeper {
-        IGPv2Settlement.InteractionData[] memory approveInteractions =
-            new IGPv2Settlement.InteractionData[](_tokens.length);
-        _approveInteractions(_tokens, approveInteractions);
-        _execInteractions(approveInteractions);
+        _approveAll(_tokens);
     }
 
-    /// @notice Revoke approvals for given tokens to given contracts
+    /// @notice Revoke the target Safe's approvals for the given tokens to the given spenders
     function revoke(Revocation[] calldata _revocations) external onlyKeeper {
-        IGPv2Settlement.InteractionData[] memory revokeInteractions =
-            new IGPv2Settlement.InteractionData[](_revocations.length);
         for (uint256 i = 0; i < _revocations.length;) {
             Revocation calldata revocation = _revocations[i];
-            revokeInteractions[i] = IGPv2Settlement.InteractionData({
-                to: revocation.token,
-                value: 0,
-                callData: abi.encodeCall(IERC20.approve, (revocation.spender, 0))
-            });
+            _execFromModule(revocation.token, 0, abi.encodeCall(IERC20.approve, (revocation.spender, 0)));
 
             unchecked {
                 ++i;
             }
         }
-        _execInteractions(revokeInteractions);
     }
 
-    /// @notice Commit presignatures for sell orders of given tokens of given amounts.
-    ///         Optionally, also approve the tokens to be spent to the vault relayer.
+    /// @notice Pre-sign, on behalf of the target Safe, sell orders of the given tokens for the given amounts.
+    ///         Optionally, also approve the tokens to be spent by the vault relayer.
+    ///         The Safe's native token balance is wrapped once it reaches `minOut`, and its wrapped native
+    ///         token balance is forwarded to `receiver` once it reaches `minOut` (unless `receiver` is the Safe).
     function drip(address[] calldata _approveTokens, SwapToken[] calldata _swapTokens) external onlyKeeper {
-        // Get native token balance.
-        // We wrap the native token, as long as its above the minOut (requires an additional interaction)
-        uint256 nativeBalance = address(settlement).balance;
-        bool hasToWrapNativeToken = nativeBalance >= minOut;
-
-        // Wrapped native token is handled differently because it's the buyToken, we just do a normal transfer (requires an additional interaction)
-        // We account for the native balance (only if we wrap it)
-        IWrappedNativeToken wrappedNativeTokenContract = IWrappedNativeToken(wrappedNativeToken);
-        uint256 wrappedNativeBalance =
-            (hasToWrapNativeToken ? nativeBalance : 0) + wrappedNativeTokenContract.balanceOf(address(settlement));
-
-        // Determine if we need a wrappedNativeToken transfer interaction
-        bool hasToTransferWrappedNativeToken = wrappedNativeBalance >= minOut;
-        uint256 len = _approveTokens.length + _swapTokens.length
-            + (hasToWrapNativeToken ? 2 : (hasToTransferWrappedNativeToken ? 1 : 0));
-
-        IGPv2Settlement.InteractionData[] memory approveAndDripInteractions = new IGPv2Settlement.InteractionData[](len);
-        _approveInteractions(_approveTokens, approveAndDripInteractions);
+        _approveAll(_approveTokens);
 
         GPv2Order.Data memory order = GPv2Order.Data({
             sellToken: IERC20(address(0)),
-            buyToken: wrappedNativeTokenContract,
+            buyToken: IERC20(wrappedNativeToken),
             receiver: receiver,
             sellAmount: 0,
             buyAmount: 0,
@@ -124,45 +101,37 @@ contract COWFeeModule {
             buyTokenBalance: GPv2Order.BALANCE_ERC20
         });
 
-        uint256 offset = _approveTokens.length;
         for (uint256 i = 0; i < _swapTokens.length;) {
             SwapToken calldata swapToken = _swapTokens[i];
+            if (swapToken.buyAmount < minOut) revert BuyAmountTooSmall();
             order.sellToken = IERC20(swapToken.token);
             order.sellAmount = swapToken.sellAmount;
             order.buyAmount = swapToken.buyAmount;
-            if (swapToken.buyAmount < minOut) revert BuyAmountTooSmall();
-            bytes memory preSignature = _computePreSignature(order);
 
-            approveAndDripInteractions[i + offset] = IGPv2Settlement.InteractionData({
-                to: address(settlement),
-                value: 0,
-                callData: abi.encodeCall(IGPv2Settlement.setPreSignature, (preSignature, true))
-            });
+            _execFromModule(
+                address(settlement), 0, abi.encodeCall(IGPv2Settlement.setPreSignature, (_orderUid(order), true))
+            );
 
             unchecked {
                 ++i;
             }
         }
 
-        // Wrap native token
-        if (hasToWrapNativeToken) {
-            approveAndDripInteractions[len - 2] = IGPv2Settlement.InteractionData({
-                to: wrappedNativeToken,
-                value: nativeBalance,
-                callData: abi.encodeCall(IWrappedNativeToken.deposit, ())
-            });
+        // Wrap the Safe's native token balance
+        uint256 nativeBalance = address(targetSafe).balance;
+        if (nativeBalance >= minOut) {
+            _execFromModule(wrappedNativeToken, nativeBalance, abi.encodeCall(IWrappedNativeToken.deposit, ()));
         }
 
-        // Transfer wrapped native token to receiver
-        if (hasToTransferWrappedNativeToken) {
-            approveAndDripInteractions[len - 1] = IGPv2Settlement.InteractionData({
-                to: wrappedNativeToken,
-                value: 0,
-                callData: abi.encodeCall(IERC20.transfer, (receiver, wrappedNativeBalance))
-            });
+        // Forward the wrapped native token to the receiver
+        if (receiver != address(targetSafe)) {
+            uint256 wrappedNativeBalance = IERC20(wrappedNativeToken).balanceOf(address(targetSafe));
+            if (wrappedNativeBalance >= minOut) {
+                _execFromModule(
+                    wrappedNativeToken, 0, abi.encodeCall(IERC20.transfer, (receiver, wrappedNativeBalance))
+                );
+            }
         }
-
-        _execInteractions(approveAndDripInteractions);
     }
 
     /// @notice The `validTo` that the orders will be createad with
@@ -172,17 +141,9 @@ contract COWFeeModule {
         return uint32((block.timestamp - remainder) + 2 hours);
     }
 
-    function _approveInteractions(address[] calldata _tokens, IGPv2Settlement.InteractionData[] memory _interactions)
-        internal
-        view
-    {
+    function _approveAll(address[] calldata _tokens) internal {
         for (uint256 i = 0; i < _tokens.length;) {
-            address token = _tokens[i];
-            _interactions[i] = IGPv2Settlement.InteractionData({
-                to: token,
-                value: 0,
-                callData: abi.encodeCall(IERC20.approve, (vaultRelayer, type(uint256).max))
-            });
+            _execFromModule(_tokens[i], 0, abi.encodeCall(IERC20.approve, (vaultRelayer, type(uint256).max)));
 
             unchecked {
                 ++i;
@@ -190,29 +151,18 @@ contract COWFeeModule {
         }
     }
 
-    function _execFromModule(address _to, bytes memory _cd) internal returns (bytes memory) {
+    function _execFromModule(address _to, uint256 _value, bytes memory _cd) internal {
         (bool success, bytes memory returnData) =
-            targetSafe.execTransactionFromModuleReturnData(_to, 0, _cd, ISafe.Operation.Call);
+            targetSafe.execTransactionFromModuleReturnData(_to, _value, _cd, ISafe.Operation.Call);
         if (!success) {
             assembly ("memory-safe") {
                 revert(add(returnData, 0x20), mload(returnData))
             }
         }
-        return returnData;
     }
 
-    function _execInteractions(IGPv2Settlement.InteractionData[] memory _interactions) internal {
-        address[] memory tokens = new address[](0);
-        uint256[] memory clearingPrices = new uint256[](0);
-        IGPv2Settlement.TradeData[] memory trades = new IGPv2Settlement.TradeData[](0);
-        IGPv2Settlement.InteractionData[][3] memory interactions =
-            [new IGPv2Settlement.InteractionData[](0), _interactions, new IGPv2Settlement.InteractionData[](0)];
-        bytes memory cd = abi.encodeCall(IGPv2Settlement.settle, (tokens, clearingPrices, trades, interactions));
-        _execFromModule(address(settlement), cd);
-    }
-
-    function _computePreSignature(GPv2Order.Data memory order) internal view returns (bytes memory) {
+    function _orderUid(GPv2Order.Data memory order) internal view returns (bytes memory) {
         bytes32 orderDigest = GPv2Order.hash(order, domainSeparator);
-        return abi.encodePacked(orderDigest, address(settlement), order.validTo);
+        return abi.encodePacked(orderDigest, address(targetSafe), order.validTo);
     }
 }

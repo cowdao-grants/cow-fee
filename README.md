@@ -5,8 +5,13 @@
 Module contract code is located [here](./src/COWFeeModule.sol). The test for it
 is located [here](./test/COWFeeModule.t.sol).
 
+The module trades on behalf of the target Safe: the tokens to sell are held by the Safe, the Safe
+approves the CoW Protocol vault relayer, and the orders are owned by the Safe and authorised with
+`GPv2Settlement::setPreSignature` called from the Safe. The Safe does not need to be a solver and the
+module never calls `GPv2Settlement::settle`.
+
 The driver script is located at [`index.ts`](./index.ts). All other code is in the [`ts`](./ts)
-directory. It can use either [`Ethplorer`](https://ethplorer.io), [`Blockscout`](https://gnosis.blockscout.com) APIs or it can directly get the information on-chain using Settlement `Trade` events to determine the different tokens held by the Settlement contract. It then filters them on the basis of:
+directory. It can use either [`Ethplorer`](https://ethplorer.io), [`Blockscout`](https://gnosis.blockscout.com) APIs or it can directly get the information on-chain using ERC-20 `Transfer` events into the Safe to determine the different tokens held by the Safe. It then filters them on the basis of:
 
 1. Swap output value, see module setup.
 
@@ -17,8 +22,11 @@ tokens that need to be swapped specifiying both the sell and buy amounts.
 
 There are additional methods:
 
-1. `COWFeeModule::approve` -- will max approve all the specified tokens to be spent by the vault relayer.
-2. `COWFeeModule::revoke` -- will revoke the given tokens for given spenders.
+1. `COWFeeModule::approve` -- will max approve all the specified tokens of the Safe to be spent by the vault relayer.
+2. `COWFeeModule::revoke` -- will revoke the Safe's approvals of the given tokens for given spenders.
+
+On every `drip`, the Safe's native token balance is wrapped once it reaches `minOut`, and the Safe's
+wrapped native token balance is sent to `receiver` once it reaches `minOut` (skipped when `receiver` is the Safe).
 
 ## Usage
 
@@ -89,7 +97,7 @@ Options:
   --buy-amount-slippage-bps <buy-amount-slippage-bps>  Tolerance to add to the quoted buyAmount (default: 100)
   --module <module>                                    COWFeeModule address
   --token-list-strategy <strategy>                     Strategy to use to get the list of tokens to swap on (choices: "explorer", "chain", default: "explorer")
-  --lookback-range <n>                                 Last <n> number of blocks to check the `Trade` events for (default: 1000)
+  --lookback-range <n>                                 Last <n> number of blocks to check for ERC-20 `Transfer` events into the target Safe (default: 1000)
   -h, --help                                           display help for command
 ```
 

@@ -34,7 +34,7 @@ export async function postOrders(
         buyTokenBalance: BuyTokenDestination.ERC20,
         signingScheme: SigningScheme.PRESIGN,
         signature: "0x",
-        from: config.gpv2Settlement,
+        from: config.targetSafe,
         receiver: config.receiver,
       })
     )

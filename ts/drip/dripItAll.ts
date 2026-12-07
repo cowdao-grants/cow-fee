@@ -76,6 +76,6 @@ export async function dripItAll(
       tokensToSwap.length
     } orders). Expecting proceeds of ${expectedUnitsFormatted} ${await buyTokenContract.symbol()}!\n\nFollow the progress at ${
       networkSpecificConfigs[config.network].explorer
-    }/address/${config.gpv2Settlement}`
+    }/address/${config.targetSafe}`
   );
 }

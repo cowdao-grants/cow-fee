@@ -24,8 +24,9 @@ export async function getTokensToSwap(
   config: IConfig,
   provider: ethers.providers.JsonRpcProvider
 ): Promise<GetTokensToSwapResult[]> {
+  // The fees to swap are held by the target Safe, which owns the orders
   const unfiltered = await getTokenBalances(
-    config.gpv2Settlement,
+    config.targetSafe,
     config.network,
     config.tokenListStrategy,
     config
@@ -40,10 +41,10 @@ export async function getTokensToSwap(
   const tokenAddresses = filtered.map((token) => token.address);
 
   const [balances, allowances] = await Promise.all([
-    getBalances(provider, config.gpv2Settlement, tokenAddresses),
+    getBalances(provider, config.targetSafe, tokenAddresses),
     getAllowances(
       provider,
-      config.gpv2Settlement,
+      config.targetSafe,
       config.vaultRelayer,
       tokenAddresses
     ),
@@ -65,7 +66,7 @@ export async function getTokensToSwap(
         sellAmountBeforeFee: token.balance.toString(),
         kind: OrderQuoteSideKindSell.SELL,
         buyToken: config.wrappedNativeToken,
-        from: config.gpv2Settlement,
+        from: config.targetSafe,
       })
     )
   );

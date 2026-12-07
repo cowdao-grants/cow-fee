@@ -18,6 +18,14 @@ contract MockERC20 {
     }
 }
 
+contract RevertingERC20 {
+    error ApproveDisabled();
+
+    function approve(address, uint256) external pure {
+        revert ApproveDisabled();
+    }
+}
+
 contract COWFeeModuleTest is Test {
     address keeper = makeAddr("keeper");
     COWFeeModule module;
@@ -30,6 +38,8 @@ contract COWFeeModuleTest is Test {
     uint256 minOut = 0.01 ether;
     bytes32 appData = bytes32(0);
 
+    event PreSignature(address indexed owner, bytes orderUid, bool signed);
+
     function setUp() external {
         module = new COWFeeModule(address(settlement), targetSafe, WETH, keeper, appData, receiver, minOut);
         vaultRelayer = module.vaultRelayer();
@@ -41,8 +51,24 @@ contract COWFeeModuleTest is Test {
         vm.label(address(module), "module");
         vm.label(WETH, "WETH");
 
+        enableModule(module);
+    }
+
+    function enableModule(COWFeeModule _module) internal {
         vm.prank(targetSafe);
-        ISafe(targetSafe).enableModule(address(module));
+        ISafe(targetSafe).enableModule(address(_module));
+    }
+
+    function testConstructor() external view {
+        assertEq(address(module.settlement()), address(settlement), "settlement");
+        assertEq(address(module.targetSafe()), targetSafe, "targetSafe");
+        assertEq(module.wrappedNativeToken(), WETH, "wrappedNativeToken");
+        assertEq(module.keeper(), keeper, "keeper");
+        assertEq(module.appData(), appData, "appData");
+        assertEq(module.receiver(), receiver, "receiver");
+        assertEq(module.minOut(), minOut, "minOut");
+        assertEq(module.domainSeparator(), settlement.domainSeparator(), "domainSeparator");
+        assertEq(module.vaultRelayer(), settlement.vaultRelayer(), "vaultRelayer");
     }
 
     function testAuthApprove() external {
@@ -64,17 +90,31 @@ contract COWFeeModuleTest is Test {
         module.drip(approveTokens, swapTokens);
     }
 
+    function testNextValidTo() external {
+        vm.warp(10 hours + 123);
+        assertEq(module.nextValidTo(), 12 hours, "nextValidTo not rounded to the hour + 2h");
+    }
+
     function testApprove() external {
-        uint256 currentAllowance = mockToken.allowance(address(settlement), address(vaultRelayer));
-        assertEq(currentAllowance, 0, "current allowance not 0");
+        assertEq(mockToken.allowance(targetSafe, vaultRelayer), 0, "current allowance not 0");
 
         address[] memory tokens = new address[](1);
         tokens[0] = address(mockToken);
         vm.prank(keeper);
         module.approve(tokens);
 
-        uint256 newAllowance = mockToken.allowance(address(settlement), address(vaultRelayer));
-        assertEq(newAllowance, type(uint256).max, "allowance not max");
+        assertEq(mockToken.allowance(targetSafe, vaultRelayer), type(uint256).max, "safe allowance not max");
+        assertEq(mockToken.allowance(address(settlement), vaultRelayer), 0, "settlement allowance changed");
+    }
+
+    function testApproveBubblesUpRevert() external {
+        RevertingERC20 badToken = new RevertingERC20();
+        address[] memory tokens = new address[](1);
+        tokens[0] = address(badToken);
+
+        vm.prank(keeper);
+        vm.expectRevert(RevertingERC20.ApproveDisabled.selector);
+        module.approve(tokens);
     }
 
     function testRevoke() external {
@@ -83,22 +123,18 @@ contract COWFeeModuleTest is Test {
         vm.prank(keeper);
         module.approve(tokens);
 
-        uint256 currentAllowance = mockToken.allowance(address(settlement), address(vaultRelayer));
-        assertEq(currentAllowance, type(uint256).max, "current allowance not max");
+        assertEq(mockToken.allowance(targetSafe, vaultRelayer), type(uint256).max, "current allowance not max");
 
         COWFeeModule.Revocation[] memory revocations = new COWFeeModule.Revocation[](1);
-        revocations[0] = COWFeeModule.Revocation({token: address(mockToken), spender: address(vaultRelayer)});
+        revocations[0] = COWFeeModule.Revocation({token: address(mockToken), spender: vaultRelayer});
         vm.prank(keeper);
         module.revoke(revocations);
 
-        uint256 newAllowance = mockToken.allowance(address(settlement), address(vaultRelayer));
-        assertEq(newAllowance, 0, "allowance not 0");
+        assertEq(mockToken.allowance(targetSafe, vaultRelayer), 0, "allowance not 0");
     }
 
-    event PreSignature(address indexed owner, bytes orderUid, bool signed);
-
     function testDrip() external {
-        deal(address(mockToken), address(settlement), 100 ether);
+        deal(address(mockToken), targetSafe, 100 ether);
 
         uint32 nextValidTo = module.nextValidTo();
         bytes32 orderHash = GPv2Order.hash(
@@ -118,51 +154,32 @@ contract COWFeeModuleTest is Test {
             }),
             settlement.domainSeparator()
         );
-        bytes memory preSignature = abi.encodePacked(orderHash, address(settlement), nextValidTo);
+        bytes memory expectedUid = abi.encodePacked(orderHash, targetSafe, nextValidTo);
 
         COWFeeModule.SwapToken[] memory swapTokens = new COWFeeModule.SwapToken[](1);
         swapTokens[0] = COWFeeModule.SwapToken({token: address(mockToken), buyAmount: minOut, sellAmount: 100 ether});
 
         address[] memory approveTokens = new address[](1);
         approveTokens[0] = address(mockToken);
-        uint256 previousAllowance = mockToken.allowance(address(settlement), vaultRelayer);
-        assertEq(previousAllowance, 0, "previousAllowance not 0");
+        assertEq(mockToken.allowance(targetSafe, vaultRelayer), 0, "previousAllowance not 0");
+        assertEq(settlement.preSignature(expectedUid), 0, "order already pre-signed");
 
-        vm.recordLogs();
+        vm.expectEmit(true, false, false, true, address(settlement));
+        emit PreSignature(targetSafe, expectedUid, true);
         vm.prank(keeper);
         module.drip(approveTokens, swapTokens);
-        Vm.Log[] memory logs = vm.getRecordedLogs();
 
-        bool found = false;
-        address owner;
-        bytes memory orderUid;
-        bool signed;
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics.length > 0 && logs[i].topics[0] == PreSignature.selector) {
-                owner = address(uint160(uint256(logs[i].topics[1])));
-                (orderUid, signed) = abi.decode(logs[i].data, (bytes, bool));
-                found = true;
-                break;
-            }
-        }
-        uint256 postDripAllowance = mockToken.allowance(address(settlement), vaultRelayer);
-        assertEq(postDripAllowance, type(uint256).max, "postDripAllowance not uint.max");
-        assertTrue(found, "PreSignature not found");
-
-        assertEq(owner, address(settlement), "owner not settlement");
-        assertEq(signed, true, "not signed");
-        assertEq(orderUid, preSignature, "orderUid not correct");
+        assertEq(mockToken.allowance(targetSafe, vaultRelayer), type(uint256).max, "postDripAllowance not uint.max");
+        assertTrue(settlement.preSignature(expectedUid) != 0, "order not pre-signed for the safe");
+        assertEq(mockToken.balanceOf(targetSafe), 100 ether, "sell token moved by drip");
     }
 
     function testDripWithBuyAmountTooSmall() external {
-        deal(address(mockToken), address(settlement), 100 ether);
-
-        uint256 sellAmount = 100 ether;
-        uint256 buyAmount = 0.001 ether;
+        deal(address(mockToken), targetSafe, 100 ether);
 
         COWFeeModule.SwapToken[] memory swapTokens = new COWFeeModule.SwapToken[](1);
         swapTokens[0] =
-            COWFeeModule.SwapToken({token: address(mockToken), buyAmount: buyAmount, sellAmount: sellAmount});
+            COWFeeModule.SwapToken({token: address(mockToken), buyAmount: minOut - 1, sellAmount: 100 ether});
 
         address[] memory approveTokens = new address[](0);
 
@@ -172,91 +189,55 @@ contract COWFeeModuleTest is Test {
     }
 
     function testDripWeth() external {
-        // GIVEN: Ether balance is 0
-        uint256 ethBalance = 0;
-
-        // GIVEN: WETH balance is minOut
-        uint256 wethBalance = minOut;
-
-        // WHEN: drip is called
-        // THEN: WETH balance is increased by wethBalance
-        uint256 expectedSentWeth = minOut;
-        dripAndAssertBalances(ethBalance, wethBalance, expectedSentWeth, "drip didn't transfer weth as expected");
+        dripAndAssertBalances(0, minOut, minOut, "drip didn't transfer weth as expected");
     }
 
     function testDripNotEnoughWeth() external {
-        // GIVEN: Ether balance is 0
-        uint256 ethBalance = 0;
-
-        // GIVEN: WETH balance is minOut
-        uint256 wethBalance = minOut - 1;
-
-        // WHEN: drip is called
-        // THEN: WETH balance doesn't change
-        uint256 expectedSentWeth = 0;
-        dripAndAssertBalances(
-            ethBalance, wethBalance, expectedSentWeth, "drip modified WETH balance when no transfer was expected"
-        );
+        dripAndAssertBalances(0, minOut - 1, 0, "drip modified WETH balance when no transfer was expected");
     }
 
     function testDripEth() external {
-        // GIVEN: Ether balance is minOut
-        uint256 ethBalance = minOut;
-
-        // GIVEN: WETH balance zero
-        uint256 wethBalance = 0;
-
-        // WHEN: drip is called
-        // THEN: WETH balance is increased by ethBalance
-        uint256 expectedSentWeth = ethBalance;
-        dripAndAssertBalances(
-            ethBalance, wethBalance, expectedSentWeth, "drip didn't wrap Ether and transfer WETH as expected"
-        );
+        dripAndAssertBalances(minOut, 0, minOut, "drip didn't wrap Ether and transfer WETH as expected");
     }
 
     function testDripNotEnoughEth() external {
-        // GIVEN: Ether balance is smaller than minOut
-        uint256 ethBalance = minOut - 1;
-
-        // GIVEN: WETH balance zero
-        uint256 wethBalance = 0;
-
-        // WHEN: drip is called
-        // THEN: WETH balance doesn't change
-        uint256 expectedSentWeth = 0;
-        dripAndAssertBalances(
-            ethBalance, wethBalance, expectedSentWeth, "drip modified WETH balance when no transfer was expected"
-        );
+        dripAndAssertBalances(minOut - 1, 0, 0, "drip modified WETH balance when no transfer was expected");
     }
 
     function testDripNotEnoughEthNorWeth() external {
-        // GIVEN: Ether balance is 0
-        uint256 ethBalance = minOut - 1;
+        dripAndAssertBalances(minOut - 1, minOut - 1, 0, "drip modified WETH balance when no transfer was expected");
+    }
 
-        // GIVEN: WETH balance is minOut
-        uint256 wethBalance = minOut - 1;
+    function testDripEthBelowMinOutWithEnoughWeth() external {
+        // ETH below minOut stays in the safe, the WETH is forwarded
+        dripAndAssertBalances(minOut - 1, minOut, minOut, "drip didn't forward only the WETH");
+        assertEq(targetSafe.balance, minOut - 1, "ETH below minOut was wrapped");
+    }
 
-        // WHEN: drip is called
-        // THEN: WETH balance doesn't change
-        uint256 expectedSentWeth = 0;
-        dripAndAssertBalances(
-            ethBalance, wethBalance, expectedSentWeth, "drip modified WETH balance when no transfer was expected"
-        );
+    function testDripEthAndWethBelowMinOutButEnoughCombined() external {
+        // ETH is wrapped and pushes the WETH balance above minOut
+        dripAndAssertBalances(minOut, minOut - 1, 2 * minOut - 1, "drip didn't forward the combined balance");
     }
 
     function testDripBothEthAndWeth() external {
-        // GIVEN: Ether balance is minOut
-        uint256 ethBalance = minOut;
-
-        // GIVEN: WETH balance is minOut
-        uint256 wethBalance = minOut;
-
-        // WHEN: drip is called
-        // THEN: WETH balance is increased by 2 * minOut
-        uint256 expectedSentWeth = 2 * minOut;
         dripAndAssertBalances(
-            ethBalance, wethBalance, expectedSentWeth, "drip modified WETH balance by wrong amount (expected 2x minOut)"
+            minOut, minOut, 2 * minOut, "drip modified WETH balance by wrong amount (expected 2x minOut)"
         );
+    }
+
+    function testDripReceiverIsSafe() external {
+        COWFeeModule selfModule =
+            new COWFeeModule(address(settlement), targetSafe, WETH, keeper, appData, targetSafe, minOut);
+        enableModule(selfModule);
+
+        vm.deal(targetSafe, minOut);
+        deal(WETH, targetSafe, minOut);
+
+        vm.prank(keeper);
+        selfModule.drip(new address[](0), new COWFeeModule.SwapToken[](0));
+
+        assertEq(targetSafe.balance, 0, "ETH not wrapped");
+        assertEq(IERC20(WETH).balanceOf(targetSafe), 2 * minOut, "WETH did not stay in the safe");
     }
 
     function dripAndAssertBalances(
@@ -265,46 +246,24 @@ contract COWFeeModuleTest is Test {
         uint256 expectedSentWeth,
         string memory message
     ) internal {
-        vm.deal(address(settlement), ethBalance);
-        deal(WETH, address(settlement), wethBalance);
+        vm.deal(targetSafe, ethBalance);
+        deal(WETH, targetSafe, wethBalance);
 
-        address[] memory approveTokens = new address[](0);
-        COWFeeModule.SwapToken[] memory swapTokens = new COWFeeModule.SwapToken[](0);
-
-        // Assert WETH balance change in receiver
-        assertWethBalanceChangeAfterDrip(expectedSentWeth, approveTokens, swapTokens, message);
-    }
-
-    function assertWethBalanceChangeAfterDrip(
-        uint256 expectedSentWeth,
-        address[] memory approveTokens,
-        COWFeeModule.SwapToken[] memory swapTokens,
-        string memory message
-    ) internal {
-        // Get balances before drip
-        uint256 settlementEthBefore = address(settlement).balance;
-        uint256 settlementWethBefore = IERC20(WETH).balanceOf(address(settlement));
-        uint256 receiverEthBefore = address(receiver).balance;
+        uint256 safeTotalBefore = targetSafe.balance + IERC20(WETH).balanceOf(targetSafe);
+        uint256 receiverTotalBefore = receiver.balance + IERC20(WETH).balanceOf(receiver);
         uint256 receiverWethBefore = IERC20(WETH).balanceOf(receiver);
 
-        // Placeholder for the function call that would trigger balance changes
         vm.prank(keeper);
-        module.drip(approveTokens, swapTokens);
+        module.drip(new address[](0), new COWFeeModule.SwapToken[](0));
 
-        // Get balances after drip
-        uint256 settlementEthAfter = address(settlement).balance;
-        uint256 settlementWethAfter = IERC20(WETH).balanceOf(address(settlement));
-        uint256 receiverEthAfter = address(receiver).balance;
-        uint256 receiverWethAfter = IERC20(WETH).balanceOf(receiver);
+        uint256 safeTotalAfter = targetSafe.balance + IERC20(WETH).balanceOf(targetSafe);
+        uint256 receiverTotalAfter = receiver.balance + IERC20(WETH).balanceOf(receiver);
 
-        // Assert receiver's WETH balance increased by the expected amount
-        assertEq(receiverWethAfter - receiverWethBefore, expectedSentWeth, message);
-
-        // Verify conservation of ETH/WETh
+        assertEq(IERC20(WETH).balanceOf(receiver) - receiverWethBefore, expectedSentWeth, message);
         assertEq(
-            settlementEthBefore + settlementWethBefore + receiverEthBefore + receiverWethBefore,
-            settlementEthAfter + settlementWethAfter + receiverEthAfter + receiverWethAfter,
-            "ETH+WETH not conserved: balance of settlement+receiver must remain constant"
+            safeTotalBefore + receiverTotalBefore,
+            safeTotalAfter + receiverTotalAfter,
+            "ETH+WETH not conserved: balance of safe+receiver must remain constant"
         );
     }
 }
