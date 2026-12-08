@@ -19,6 +19,7 @@ export const SUPPORTED_NETWORKS = [
   "linea",
   "plasma",
   "ink",
+  "robinhood",
 ] as const;
 
 export const networkSpecificConfigs: Record<
@@ -79,6 +80,11 @@ export const networkSpecificConfigs: Record<
     rpcUrl: "https://rpc-gel.inkonchain.com",
     explorer: "https://explorer.cow.fi/ink",
     chainId: SupportedChainId.INK,
+  },
+  robinhood: {
+    rpcUrl: "https://rpc.mainnet.chain.robinhood.com",
+    explorer: "https://explorer.cow.fi/robinhood",
+    chainId: SupportedChainId.ROBINHOOD,
   },
 };
 
