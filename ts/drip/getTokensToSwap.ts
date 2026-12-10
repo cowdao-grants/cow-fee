@@ -12,7 +12,7 @@ import { getAllowances } from "./getAllowances";
 
 export interface GetTokensToSwapResult {
   buyAmount: BigNumber;
-  balance: BigNumber;
+  adjustedBalance: BigNumber;
   allowance: BigNumber;
   needsApproval: boolean;
   address: string;
@@ -49,12 +49,18 @@ export async function getTokensToSwap(
     ),
   ]);
   // minValue filter again with _real_ balance
-  const filteredWithBalanceAndAllowance = filtered.map((token, idx) => ({
-    ...token,
-    balance: balances[idx],
-    allowance: allowances[idx],
-    needsApproval: allowances[idx].lt(balances[idx]),
-  }));
+  const filteredWithBalanceAndAllowance = filtered
+    .map((token, idx) => {
+      const adjustedBalance = balances[idx].sub(config.leaveDust);
+      return {
+        ...token,
+        adjustedBalance,
+        allowance: allowances[idx],
+        needsApproval: allowances[idx].lt(adjustedBalance),
+      };
+    })
+    // drop tokens with nothing left to sell after leaving dust
+    .filter((token) => !token.adjustedBalance.lt(1));
 
   // filter shitcoins with no liquidity by using the quotes api
   const orderBookApi = getOrderbookApi(config.chainId);
@@ -62,7 +68,7 @@ export async function getTokensToSwap(
     filteredWithBalanceAndAllowance.map((token) =>
       orderBookApi.getQuote({
         sellToken: token.address,
-        sellAmountBeforeFee: token.balance.toString(),
+        sellAmountBeforeFee: token.adjustedBalance.toString(),
         kind: OrderQuoteSideKindSell.SELL,
         buyToken: config.wrappedNativeToken,
         from: config.gpv2Settlement,
