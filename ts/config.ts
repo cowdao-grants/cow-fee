@@ -88,6 +88,24 @@ export const networkSpecificConfigs: Record<
   },
 };
 
+export const MONERIUM_V1_TOKENS: Partial<
+  Record<(typeof SUPPORTED_NETWORKS)[number], string[]>
+> = {
+  mainnet: ["0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f"],
+  gnosis: [
+    "0xcB444e90D8198415266c6a2724b7900fb12FC56E",
+    "0x5Cb9073902F2035222B9749F8fB0c9BFe5527108",
+    "0x20E694659536C6B46e4B8BE8f6303fFCD8d1dF69",
+    "0xD8F84BF2E036A3c8E4c0e25ed2aAe0370F3CCca8",
+  ],
+  polygon: [
+    "0x18ec0A6E18E5bc3784fDd3a3634b31245ab704F6",
+    "0x75792CBDb361d80ba89271a079EfeE62c29FA324",
+    "0x64E97c1a6535afD4a313eF46F88A64a34250B719",
+    "0xf1bBf27A9D659D326efBfa5D284EBaeFB803983D",
+  ],
+};
+
 export interface IConfig {
   chainId: SupportedChainId;
   privateKey: string;

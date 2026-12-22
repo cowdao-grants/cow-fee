@@ -1,7 +1,11 @@
 import { OrderBookApi, SupportedChainId } from "@cowprotocol/cow-sdk";
 import { BigNumber, ethers } from "ethers";
 import { multicall3Abi } from "../abi";
-import { networkSpecificConfigs, SUPPORTED_NETWORKS } from "../config";
+import {
+  MONERIUM_V1_TOKENS,
+  networkSpecificConfigs,
+  SUPPORTED_NETWORKS,
+} from "../config";
 
 /**
  * Converts an object with BigNumber instances into a plain object for logging
@@ -128,3 +132,11 @@ export const getMulticall3 = (provider: ethers.providers.JsonRpcProvider) => {
     provider
   );
 };
+
+export const isMoneriumV1Token = (
+  network: (typeof SUPPORTED_NETWORKS)[number],
+  token: string
+) =>
+  (MONERIUM_V1_TOKENS[network] ?? []).some(
+    (v1Token) => v1Token.toLowerCase() === token.toLowerCase()
+  );

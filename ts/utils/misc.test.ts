@@ -1,5 +1,5 @@
 import { BigNumber } from "ethers";
-import { toPlainObject } from "./misc";
+import { isMoneriumV1Token, toPlainObject } from "./misc";
 
 describe("toPlainObject", () => {
   it("should convert BigNumber to string", () => {
@@ -136,5 +136,30 @@ describe("toPlainObject", () => {
         },
       },
     });
+  });
+});
+
+describe("isMoneriumV1Token", () => {
+  const gnosisEureV1 = "0xcB444e90D8198415266c6a2724b7900fb12FC56E";
+  const gnosisEureV2 = "0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430";
+
+  it("should match a V1 token on its network", () => {
+    expect(isMoneriumV1Token("gnosis", gnosisEureV1)).toBe(true);
+  });
+
+  it("should ignore the address case", () => {
+    expect(isMoneriumV1Token("gnosis", gnosisEureV1.toLowerCase())).toBe(true);
+  });
+
+  it("should not match the V2 token", () => {
+    expect(isMoneriumV1Token("gnosis", gnosisEureV2)).toBe(false);
+  });
+
+  it("should not match a V1 token of another network", () => {
+    expect(isMoneriumV1Token("mainnet", gnosisEureV1)).toBe(false);
+  });
+
+  it("should not match on a network without V1 tokens", () => {
+    expect(isMoneriumV1Token("arbitrum", gnosisEureV1)).toBe(false);
   });
 });
