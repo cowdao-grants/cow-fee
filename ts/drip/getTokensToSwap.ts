@@ -5,7 +5,7 @@ import {
   OrderQuoteSideKindSell,
 } from "@cowprotocol/cow-sdk";
 import { IConfig } from "../config";
-import { getOrderbookApi } from "../utils/misc";
+import { getOrderbookApi, isMoneriumV1Token } from "../utils/misc";
 import { getTokenBalances } from "../drip/getTokenBalances";
 import { getBalances } from "./getBalances";
 import { getAllowances } from "./getAllowances";
@@ -32,9 +32,11 @@ export async function getTokensToSwap(
   );
 
   // exclude wrapped native token
-  const filtered = unfiltered.filter(
-    (token) => token.address.toLowerCase() !== config.wrappedNativeToken.toLowerCase()
-  );
+  const filtered = unfiltered
+    .filter(
+      (token) => token.address.toLowerCase() !== config.wrappedNativeToken.toLowerCase()
+    )
+    .filter((token) => !isMoneriumV1Token(config.network, token.address));
 
   // populate the balances and allowances
   const tokenAddresses = filtered.map((token) => token.address);
